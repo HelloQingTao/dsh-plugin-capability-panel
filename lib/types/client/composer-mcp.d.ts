@@ -23,18 +23,16 @@
  * （.agents/capability-overrides.json，兼容旧位置 `.dsh`，其他项目不受影响），不翻全局配置。
  * 宿主在写操作后自动重挂受影响 session 的连接——不是会话内的临时开关。
  *
- * @module @chengdb/capability-panel/client/composer-mcp
+ * @module dsh-plugin-capability-panel/client/composer-mcp
  */
 import type { CapabilityPanelApi } from "./api.js";
+import type { ComposerAnchor } from "./composer-common.js";
 /** 切换（或显式设置）弹层开合；打开时 bump token 触发弹层重拉。 */
 export declare function setComposerMcpOpen(open?: boolean): void;
 /** 数据已变化（写配置或手动刷新）：bump token，让按钮计数与弹层列表立即重拉。 */
 export declare function refreshComposerMcp(): void;
 /** 记录能力工具组的视口位置（在打开弹层前调用）。 */
-export declare function setComposerMcpAnchor(rect: {
-    right: number;
-    top: number;
-}): void;
+export declare function setComposerMcpAnchor(rect: ComposerAnchor): void;
 /**
  * 小锤子图标按钮：点击开合弹层。无已启用 server 时空心描边（中性灰）；
  * 存在已启用（且未被遮蔽）的 server 时实心填充绿色（成功色，
@@ -46,9 +44,10 @@ export declare function ComposerMcpButton({ api }: {
 }): import("react").JSX.Element;
 /**
  * MCP 快捷开关弹层：按 当前项目 / 全局 分组列出 server 名称，每行一个
- * 启用开关（状态仅保留圆点 tooltip）。打开时重拉 list + status（list 写回
- * 数据槽供按钮复用）；Esc 或点击弹层外部关闭（捕获阶段 pointerdown，
- * 只关闭、不拦截该次点击）。
+ * 启用开关（状态仅保留圆点 tooltip）与刷新按钮（一次性探测：真连接 +
+ * listTools 后立即关闭，结果以状态条显示在弹层内）。打开时重拉 list +
+ * status（list 写回数据槽供按钮复用）；Esc 或点击弹层外部关闭（捕获阶段
+ * pointerdown，只关闭、不拦截该次点击）。
  */
 export declare function ComposerMcpOverlay({ api }: {
     api: CapabilityPanelApi;
