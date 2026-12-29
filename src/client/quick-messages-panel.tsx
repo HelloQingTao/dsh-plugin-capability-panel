@@ -12,12 +12,13 @@
  * @module dsh-plugin-capability-panel/client/quick-messages-panel
  */
 
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
+import type { ReactNode } from "react";
 import type { CapabilityPanelApi, ClientQuickMessage, OpResult, QuickMessagesApi } from "./api.js";
 import { validateQuickMessage } from "../quick-messages/entry-util.js";
 import { Modal } from "./modal.js";
 import { SkpSelect } from "./select.js";
-import { hasWorkspaceLabel, useAsyncList, ZoneTabs, type PanelZone } from "./panel-common.js";
+import { hasWorkspaceLabel, useAsyncList, type PanelZone } from "./panel-common.js";
 
 /** 复合行 id：同名条目可能同时存在于 project 与 global 两个作用域。 */
 function rowId(message: Pick<ClientQuickMessage, "scope" | "name">): string {
@@ -32,7 +33,10 @@ function rowId(message: Pick<ClientQuickMessage, "scope" | "name">): string {
 export function QuickMessagesPanel({ api, workspace }: { api: CapabilityPanelApi; workspace?: string }) {
   const quickApi = api.quickMessages;
   const [opError, setOpError] = useState<string | undefined>(undefined);
-  const [zone, setZone] = useState<PanelZone>("project");
+  // 新增弹窗的目标作用域：跟随触发「+」所在的分组（项目 / 全局）。
+  const [addScope, setAddScope] = useState<PanelZone>("project");
+  // 分组收起状态：组 id → 是否收起（空组默认收起；搜索时忽略，命中组强制展开）。
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string | undefined>(undefined);
   // 编辑态：undefined = 空闲；非空 = 正在弹窗里编辑这条消息。
@@ -49,15 +53,16 @@ export function QuickMessagesPanel({ api, workspace }: { api: CapabilityPanelApi
   const messages = data?.messages ?? [];
   const listErrors = data?.errors ?? [];
 
-  // 过滤：当前区 + 搜索词（命中名称或正文）。
-  const visible = useMemo(() => {
+  // 分组过滤：项目 / 全局两组常驻，按搜索词命中名称或正文。
+  const { projectRows, globalRows, searching } = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return messages.filter((message) => {
-      const inZone = message.scope === zone;
-      const inQuery = q.length === 0 || message.name.toLowerCase().includes(q) || message.text.toLowerCase().includes(q);
-      return inZone && inQuery;
-    });
-  }, [messages, zone, query]);
+    const hit = (m: ClientQuickMessage) => q.length === 0 || m.name.toLowerCase().includes(q) || m.text.toLowerCase().includes(q);
+    return {
+      projectRows: messages.filter((m) => m.scope === "project" && hit(m)),
+      globalRows: messages.filter((m) => m.scope === "global" && hit(m)),
+      searching: q.length > 0,
+    };
+  }, [messages, query]);
 
   const selectedMessage = messages.find((m) => rowId(m) === selected);
   const noWorkspace = !hasWorkspaceLabel(workspace);
@@ -114,19 +119,70 @@ export function QuickMessagesPanel({ api, workspace }: { api: CapabilityPanelApi
     });
   };
 
-  return (
-    <div className="skp-domain">
-      <div className="skp-subheader">
-        {/* 区 Tab：项目 / 全局。切换时清空选中与确认态，避免上个区的残留。 */}
-        <ZoneTabs
-          value={zone}
-          onChange={(z) => {
-            setZone(z);
-            setSelected(undefined);
+  /** 快捷消息行（项目 / 全局组共用；状态圆点仅项目条目渲染）。 */
+  const renderMessageRow = (message: ClientQuickMessage) => {
+    const id = rowId(message);
+    return (
+      <li key={id}>
+        <button
+          className={selected === id ? "skp-row skp-row-active" : "skp-row"}
+          onClick={() => {
+            setSelected(id);
+            setEditMessage(undefined);
             setConfirmDelete(undefined);
             setConfirmImport(undefined);
           }}
-        />
+        >
+          <span className="skp-row-name">
+            {/* 状态圆点（仅项目条目渲染——全局条目恒定可用、无启停状态，
+                与 skills 全局区同一口径）：绿=启用、灰=禁用。 */}
+            {message.scope === "project" && (
+              <span
+                className={`skp-dot ${message.enabled ? "skp-dot-enabled" : ""}`}
+                title={message.enabled ? "已启用" : "已禁用"}
+              />
+            )}
+            {message.name}
+          </span>
+          <span className="skp-row-meta">{!message.enabled && <span className="skp-tag skp-tag-readonly">已禁用</span>}</span>
+          <span className="skp-row-desc">{message.text}</span>
+        </button>
+      </li>
+    );
+  };
+
+  const startAdd = (scope: PanelZone) => {
+    setEditMessage(undefined);
+    setSelected(undefined);
+    setAddScope(scope);
+    setAddOpen(true);
+  };
+  // 左列表分组：项目在前、全局其次；空组默认收起。
+  const groups: { id: string; label: string; count: number; body: ReactNode; onAdd?: () => void; addDisabled?: boolean; addTitle?: string; emptyText: string }[] = [
+    {
+      id: "project",
+      label: "项目",
+      count: projectRows.length,
+      body: <>{projectRows.map(renderMessageRow)}</>,
+      onAdd: noWorkspace ? undefined : () => startAdd("project"),
+      addDisabled: noWorkspace,
+      addTitle: noWorkspace ? "项目区需要可写的工作区才能新增" : "新增快捷消息到项目",
+      emptyText: "本项目还没有快捷消息。",
+    },
+    {
+      id: "global",
+      label: "全局",
+      count: globalRows.length,
+      body: <>{globalRows.map(renderMessageRow)}</>,
+      onAdd: () => startAdd("global"),
+      addTitle: "新增快捷消息到全局",
+      emptyText: "还没有全局快捷消息。",
+    },
+  ];
+
+  return (
+    <div className="skp-domain">
+      <div className="skp-subheader">
         <input
           className="skp-search"
           type="search"
@@ -134,19 +190,6 @@ export function QuickMessagesPanel({ api, workspace }: { api: CapabilityPanelApi
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
-        <button
-          type="button"
-          className="skp-btn skp-btn-primary"
-          disabled={zone === "project" && noWorkspace}
-          title={zone === "project" && noWorkspace ? "项目区需要可写的工作区才能新增" : undefined}
-          onClick={() => {
-            setEditMessage(undefined);
-            setSelected(undefined);
-            setAddOpen(true);
-          }}
-        >
-          + 新增{zone === "project" ? "到项目" : "到全局"}
-        </button>
       </div>
 
       {/* 非致命错误行：列表读取问题 / 写操作失败提示。 */}
@@ -158,43 +201,43 @@ export function QuickMessagesPanel({ api, workspace }: { api: CapabilityPanelApi
       {!loading && (
         <div className="skp-body">
           <ul className="skp-list">
-            {visible.map((message) => {
-              const id = rowId(message);
+            {groups.map((group) => {
+              // 搜索时忽略收起状态（命中组强制展开）；空组默认收起。
+              const isCollapsed = !searching && (collapsed[group.id] ?? group.count === 0);
+              if (searching && group.count === 0) return null;
               return (
-                <li key={id}>
-                  <button
-                    className={selected === id ? "skp-row skp-row-active" : "skp-row"}
-                    onClick={() => {
-                      setSelected(id);
-                      setEditMessage(undefined);
-                      setConfirmDelete(undefined);
-                      setConfirmImport(undefined);
-                    }}
-                  >
-                    <span className="skp-row-name">
-                      {/* 状态圆点（仅项目区渲染——全局条目恒定可用、无启停状态，
-                          与 skills 全局区同一口径）：绿=启用、灰=禁用。 */}
-                      {zone === "project" && (
-                        <span
-                          className={`skp-dot ${message.enabled ? "skp-dot-enabled" : ""}`}
-                          title={message.enabled ? "已启用" : "已禁用"}
-                        />
+                <Fragment key={group.id}>
+                  <li className="skp-group-head-li">
+                    <div className="skp-group-head">
+                      <button
+                        type="button"
+                        className="skp-group-toggle"
+                        aria-expanded={!isCollapsed}
+                        title={isCollapsed ? "展开该组" : "收起该组"}
+                        onClick={() => setCollapsed((prev) => ({ ...prev, [group.id]: !isCollapsed }))}
+                      >
+                        <span className={`skp-group-chevron ${isCollapsed ? "is-collapsed" : ""}`}>▾</span>
+                        <span className="skp-group-name">{group.label}</span>
+                        <span className="skp-group-count">{group.count}</span>
+                      </button>
+                      {group.onAdd && (
+                        <button
+                          type="button"
+                          className="skp-group-add"
+                          disabled={group.addDisabled}
+                          title={group.addTitle}
+                          onClick={group.onAdd}
+                        >
+                          +
+                        </button>
                       )}
-                      {message.name}
-                    </span>
-                    <span className="skp-row-meta">{!message.enabled && <span className="skp-tag skp-tag-readonly">已禁用</span>}</span>
-                    <span className="skp-row-desc">{message.text}</span>
-                  </button>
-                </li>
+                    </div>
+                  </li>
+                  {!isCollapsed &&
+                    (group.count > 0 ? group.body : <li className="skp-empty">{group.emptyText}</li>)}
+                </Fragment>
               );
             })}
-            {visible.length === 0 && (
-              <li className="skp-empty">
-                {zone === "project"
-                  ? "本项目还没有快捷消息。可到「全局」区导入，或点「+ 新增到项目」。"
-                  : "还没有全局快捷消息。点「+ 新增到全局」添加。"}
-              </li>
-            )}
           </ul>
 
           <div className="skp-detail">
@@ -221,7 +264,7 @@ export function QuickMessagesPanel({ api, workspace }: { api: CapabilityPanelApi
         <QuickMessageAddDialog
           api={quickApi}
           workspace={workspace}
-          defaultScope={zone}
+          defaultScope={addScope}
           onClose={() => setAddOpen(false)}
           onMutated={() => reload()}
         />

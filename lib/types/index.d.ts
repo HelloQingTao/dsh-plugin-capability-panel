@@ -24,6 +24,7 @@
  */
 import { createService } from "./skills/manager.js";
 import { createMcpManager } from "./mcp/manager.js";
+import { createNativeMcpBridge } from "./mcp/native.js";
 import { createQuickMessagesManager } from "./quick-messages/manager.js";
 import { createOverridesManager } from "./overrides/manager.js";
 /** Cordis 插件名（对应 cordis.patch.yml 里的插件 id）。 */
@@ -44,7 +45,8 @@ export interface Config {
 /** 暴露给宿主调用方的传输无关服务：三个域的合体 + 项目级禁用声明。 */
 export interface CapabilityPanelService {
     skills: ReturnType<typeof createService>;
-    mcp: ReturnType<typeof createMcpManager>;
+    /** 文件条目管理器 + DSH 原生连接器桥接（native* 方法，见 mcp/native.ts）。 */
+    mcp: ReturnType<typeof createMcpManager> & ReturnType<typeof createNativeMcpBridge>;
     quickMessages: ReturnType<typeof createQuickMessagesManager>;
     overrides: ReturnType<typeof createOverridesManager>;
 }
@@ -64,6 +66,8 @@ export declare function apply(ctx: any, config?: Config): void;
 export { createService, isGlobalSource } from "./skills/manager.js";
 export { createMcpLoader } from "./mcp/loader.js";
 export { createMcpManager } from "./mcp/manager.js";
+export { createNativeMcpBridge } from "./mcp/native.js";
+export type { NativeDraftRow, NativeMcpServerView, NativeServersSnapshot, NativeSaveInput, NativeOpResult, NativeMcpBridge, } from "./mcp/native.js";
 export { createQuickMessagesManager } from "./quick-messages/manager.js";
 export { createOverridesManager } from "./overrides/manager.js";
 export { mountRpcChannel, handleEndpoint, CHANNEL } from "./remote.js";

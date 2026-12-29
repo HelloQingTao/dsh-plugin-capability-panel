@@ -16,6 +16,7 @@ import { errMessage } from "../shared/errors.js";
 import { locateConfigFile, removeFiles, type ConfigFileLocation } from "../shared/config-location.js";
 import { readMcpFile, sanitizeServerName, summarizeEntry, toClientConfig, transportOf, validateEntry, writeMcpFile } from "./config-file.js";
 import { GLOBAL_MCP_FILE_NAME, globalMcpDirs, projectMcpFile } from "./paths.js";
+import { inspectTools } from "./inspect.js";
 import type { OverridesManager } from "../overrides/manager.js";
 import type { ImportsManager } from "../imports/manager.js";
 import type { McpListResult, McpScope, McpServerEntry, McpServerView, McpStatusView, McpToolsResult } from "./types.js";
@@ -345,6 +346,22 @@ export function createMcpManager(deps: McpManagerDeps, loader: McpLoader, overri
     const entry = await resolveEntry(input.scope, input.cwd, input.key);
     if (entry === undefined) {
       return { ok: false, stage: "connect", message: `no MCP server named "${input.key}"`, durationMs: 0 };
+    }
+    // 优先插件自建探测（SDK 直连，拿完整工具对象 name + description）：
+    // 配置含模板（credential 引用/表达式）或带 OAuth 时降级宿主探测——
+    // 凭据解析与授权流程是宿主职责，插件侧拿不到。
+    const inspected = await inspectTools(entry);
+    if (inspected.kind === "done") {
+      return inspected.ok
+        ? {
+            ok: true,
+            ...(inspected.serverInfo !== undefined ? { serverInfo: inspected.serverInfo } : {}),
+            toolNames: inspected.tools.map((tool) => tool.name),
+            tools: inspected.tools,
+            truncated: inspected.truncated,
+            durationMs: inspected.durationMs,
+          }
+        : { ok: false, stage: inspected.stage, message: inspected.message, durationMs: inspected.durationMs };
     }
     if (deps.probeHost === undefined) {
       return { ok: false, stage: "unavailable", message: "probe host unavailable", durationMs: 0 };

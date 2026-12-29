@@ -71,6 +71,13 @@ export interface PanelRpcService {
     status(cwd?: string): unknown;
     tools(input: unknown): Promise<unknown>;
     reconnect(input: unknown): Promise<unknown>;
+    // DSH 原生连接器行（组合配置），见 mcp/native.ts。
+    nativeList(): Promise<unknown>;
+    nativeSetEnabled(input: unknown): Promise<unknown>;
+    nativeSave(input: unknown): Promise<unknown>;
+    nativeRemove(input: unknown): Promise<unknown>;
+    nativeReconnect(input: unknown): Promise<unknown>;
+    nativeTools(input: unknown): Promise<unknown>;
   };
   quickMessages: {
     list(cwd?: string): Promise<unknown>;
@@ -139,6 +146,18 @@ export async function handleEndpoint(service: PanelRpcService, endpoint: string,
         return { ok: true, value: await service.mcp.tools(p) };
       case "mcp.reconnect":
         return { ok: true, value: await service.mcp.reconnect(p) };
+      case "mcp.nativeList":
+        return { ok: true, value: await service.mcp.nativeList() };
+      case "mcp.nativeSetEnabled":
+        return { ok: true, value: await service.mcp.nativeSetEnabled(p) };
+      case "mcp.nativeSave":
+        return { ok: true, value: await service.mcp.nativeSave(p) };
+      case "mcp.nativeRemove":
+        return { ok: true, value: await service.mcp.nativeRemove(p) };
+      case "mcp.nativeReconnect":
+        return { ok: true, value: await service.mcp.nativeReconnect(p) };
+      case "mcp.nativeTools":
+        return { ok: true, value: await service.mcp.nativeTools(p) };
       case "quick.list":
         return { ok: true, value: await service.quickMessages.list(cwd) };
       case "quick.upsert":

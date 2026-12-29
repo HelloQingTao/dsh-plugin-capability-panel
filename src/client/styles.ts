@@ -77,8 +77,22 @@ export const SKP_CSS = `
 .skp-tag-readonly{color:var(--skp-text-3);background:var(--skp-fill);}
 .skp-tag-error{color:var(--skp-error);background:color-mix(in srgb,var(--skp-error) 8%,transparent);}
 .skp-tag-warn{color:var(--skp-warn);background:var(--skp-warn-soft);}
+.skp-tag-dsh{color:var(--skp-on-accent);background:var(--skp-accent);}
+.skp-tag-generic{color:var(--skp-text-3);background:var(--skp-fill);}
 .skp-row-desc{font-size:13px;line-height:1.5;color:var(--skp-text-3);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;}
-.skp-empty{color:var(--skp-text-3);padding:28px 12px;font-size:13.5px;text-align:center;list-style:none;}
+.skp-empty{color:var(--skp-text-3);padding:18px 12px 22px;font-size:13.5px;text-align:center;list-style:none;}
+/* 左列表分组头：项目 / 全局 / DSH 连接器三组常驻，组头可收起展开。 */
+.skp-group-head-li{margin-top:8px;}
+.skp-group-head{display:flex;align-items:center;gap:6px;}
+.skp-group-toggle{display:flex;align-items:center;gap:6px;flex:1;min-width:0;background:none;border:none;padding:5px 8px;border-radius:var(--skp-radius-sm);font:inherit;cursor:pointer;color:var(--skp-text-3);text-align:left;transition:background-color .12s var(--skp-ease);}
+.skp-group-toggle:hover{background:var(--skp-hover);}
+.skp-group-chevron{flex:none;display:inline-block;font-size:11px;line-height:1;color:var(--skp-text-3);transition:transform .15s var(--skp-ease);}
+.skp-group-chevron.is-collapsed{transform:rotate(-90deg);}
+.skp-group-name{font-size:12px;font-weight:700;letter-spacing:.05em;color:var(--skp-text-3);}
+.skp-group-count{flex:none;font-size:11px;line-height:18px;padding:0 7px;border-radius:9px;background:var(--skp-fill);color:var(--skp-text-3);}
+.skp-group-add{flex:none;width:24px;height:24px;border:1px solid var(--skp-border);border-radius:var(--skp-radius-sm);background:var(--skp-surface);color:var(--skp-text-2);font:inherit;font-size:15px;line-height:1;cursor:pointer;transition:border-color .15s var(--skp-ease),color .15s var(--skp-ease);}
+.skp-group-add:hover:not(:disabled){border-color:var(--skp-border-strong);color:var(--skp-text);}
+.skp-group-add:disabled{opacity:.45;cursor:not-allowed;}
 .skp-detail{flex:1;min-width:0;overflow:auto;padding:22px 24px;scrollbar-width:thin;scrollbar-color:var(--dsw-alias-scrollbar-bg-l2,rgba(0,0,0,.18)) transparent;}
 .skp-detail-empty{height:100%;display:grid;place-items:center;text-align:center;font-size:13.5px;color:var(--skp-text-3);}
 .skp-detail-card{font-size:14px;color:var(--skp-text-2);}
@@ -90,10 +104,12 @@ export const SKP_CSS = `
 .skp-detail-fields dd{margin:0 0 14px;min-width:0;}
 .skp-detail-fields dd+dt{margin-top:6px;padding-top:14px;border-top:1px solid var(--skp-border);}
 .skp-detail-fields dd:last-child{margin-bottom:0;}
-/* MCP 工具列表（详情卡内联展开）：小号代码体网格。 */
-.skp-tools{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 14px;}
-.skp-tools-item{font-family:var(--ds-font-family-code,ui-monospace,monospace);font-size:12px;line-height:20px;padding:2px 8px;background:var(--skp-fill);border-radius:6px;color:var(--skp-text-2);}
+/* MCP 工具列表（详情卡内联展开）：工具名 + 一句话描述的两行式行列表。 */
+.skp-tools{display:flex;flex-direction:column;gap:4px;margin:0 0 14px;}
+.skp-tool-row{display:flex;align-items:baseline;gap:8px;min-width:0;}
+.skp-tools-item{flex:none;font-family:var(--ds-font-family-code,ui-monospace,monospace);font-size:12px;line-height:20px;padding:2px 8px;background:var(--skp-fill);border-radius:6px;color:var(--skp-text-2);}
 .skp-tools-item.is-more{background:transparent;border:1px dashed var(--skp-border);color:var(--skp-text-3);}
+.skp-tool-desc{flex:1;min-width:0;font-size:12px;line-height:20px;color:var(--skp-text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .skp-tools-more{margin:-10px 0 14px;font-size:12px;color:var(--skp-text-3);}
 .skp-tools-more button{border:none;background:none;padding:0;font:inherit;color:var(--skp-link,var(--dsw-alias-link-primary,#4176e6));cursor:pointer;}
 .skp-path{display:inline-block;word-break:break-all;font-family:var(--ds-font-family-code,ui-monospace,monospace);font-size:13px;background:var(--skp-fill);border-radius:6px;padding:4px 8px;}
@@ -126,6 +142,7 @@ export const SKP_CSS = `
 .skp-dot{display:inline-block;flex:none;width:9px;height:9px;border-radius:50%;margin-right:9px;background:var(--dsw-alias-border-l2,rgba(20,28,40,.2));}
 .skp-dot-enabled{background:var(--skp-success);box-shadow:0 0 0 3px color-mix(in srgb,var(--skp-success) 18%,transparent);}
 .skp-dot-partial{background:var(--skp-accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--skp-accent) 18%,transparent);}
+.skp-dot-error{background:var(--skp-error);box-shadow:0 0 0 3px color-mix(in srgb,var(--skp-error) 18%,transparent);}
 .skp-dd{position:relative;display:inline-block;min-width:0;}
 .skp-dd-scope{max-width:250px;}
 .skp-dd-btn{display:inline-flex;align-items:center;gap:8px;width:100%;height:34px;padding:0 30px 0 12px;border:1px solid var(--skp-border);border-radius:var(--skp-radius-sm);font:inherit;font-size:13px;background:var(--skp-surface) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238b95a1' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 10px center/12px 12px;color:var(--skp-text-2);cursor:pointer;outline:none;text-align:left;transition:border-color .15s var(--skp-ease),box-shadow .15s var(--skp-ease),color .15s var(--skp-ease);}

@@ -29,6 +29,7 @@ import type {} from "@deepseek-ai/dsh-skill";
 import { createService } from "./skills/manager.js";
 import { createMcpLoader } from "./mcp/loader.js";
 import { createMcpManager } from "./mcp/manager.js";
+import { createNativeMcpBridge } from "./mcp/native.js";
 import { createQuickMessagesManager } from "./quick-messages/manager.js";
 import { createOverridesManager } from "./overrides/manager.js";
 import type { OverrideToggleInput } from "./overrides/manager.js";
@@ -57,7 +58,8 @@ export interface Config {
 /** 暴露给宿主调用方的传输无关服务：三个域的合体 + 项目级禁用声明。 */
 export interface CapabilityPanelService {
   skills: ReturnType<typeof createService>;
-  mcp: ReturnType<typeof createMcpManager>;
+  /** 文件条目管理器 + DSH 原生连接器桥接（native* 方法，见 mcp/native.ts）。 */
+  mcp: ReturnType<typeof createMcpManager> & ReturnType<typeof createNativeMcpBridge>;
   quickMessages: ReturnType<typeof createQuickMessagesManager>;
   overrides: ReturnType<typeof createOverridesManager>;
 }
@@ -133,7 +135,12 @@ export function apply(ctx: any, config: Config = {}) {
   };
   const service: CapabilityPanelService = {
     skills: createService(ctx, config),
-    mcp: createMcpManager({ dshHome: config.dshHome, agentsHome: config.agentsHome, probeHost: getProbeHost }, loader, overrides, imports),
+    // mcp 域 = 文件条目管理器 + DSH 原生连接器桥接（方法名带 native 前缀，
+    // 与文件管理器无重名；后者操作官方 connectors 服务的组合配置行）。
+    mcp: {
+      ...createMcpManager({ dshHome: config.dshHome, agentsHome: config.agentsHome, probeHost: getProbeHost }, loader, overrides, imports),
+      ...createNativeMcpBridge(ctx),
+    },
     quickMessages: createQuickMessagesManager({ dshHome: config.dshHome, agentsHome: config.agentsHome }, overrides, imports),
     overrides,
   };
@@ -157,6 +164,15 @@ export function apply(ctx: any, config: Config = {}) {
 export { createService, isGlobalSource } from "./skills/manager.js";
 export { createMcpLoader } from "./mcp/loader.js";
 export { createMcpManager } from "./mcp/manager.js";
+export { createNativeMcpBridge } from "./mcp/native.js";
+export type {
+  NativeDraftRow,
+  NativeMcpServerView,
+  NativeServersSnapshot,
+  NativeSaveInput,
+  NativeOpResult,
+  NativeMcpBridge,
+} from "./mcp/native.js";
 export { createQuickMessagesManager } from "./quick-messages/manager.js";
 export { createOverridesManager } from "./overrides/manager.js";
 export { mountRpcChannel, handleEndpoint, CHANNEL } from "./remote.js";

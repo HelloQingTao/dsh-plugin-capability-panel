@@ -5,6 +5,30 @@
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-29
+
+### New
+
+- **Manage DSH connectors right in the panel**: MCP servers you set up in DSH Settings › Connectors now show up in the panel's MCP list, mixed in with your own servers and sorted by name (with a DSH badge so you can tell them apart). Turn them on/off, reconnect, edit or delete — all without leaving the panel, and changes apply instantly.
+- **Also visible in the composer popover**: The quick MCP popover next to the input box shows these DSH connectors too, and you can probe them from there as well.
+- **See every tool a server offers**: Hit "Probe" in the details view and, along with whether the server is online, you now get its full tool list with a one-line description for each tool. Long lists start folded — one click to see everything.
+- **Grouped lists, no more tab switching**: The Skills, Quick Messages and MCP lists now show "Project" and "Global" as two stacked groups. Click a group name to collapse or expand it; empty groups stay folded. The add/install button sits right next to each group, so you add to exactly where you clicked.
+
+### Fixed
+
+- **Probe results no longer stick to the wrong server**: When you switch from one server to another, the tool list briefly showed the previous server's results — it now refreshes right away.
+
+### 新增
+
+- **能力面板里直接管理 DSH 连接器**：在「设置 › 连接器」配好的 MCP 服务器，现在会直接出现在能力面板的 MCP 列表里，和自己的服务器混在一起按名称排列（带 DSH 标记方便区分）；启用/断开、重连、编辑、删除都能在面板里直接做，改完立即生效。
+- **输入框快捷弹层同样可见**：输入框旁的 MCP 快捷弹层里也能看到这些 DSH 连接器，照样能一键探测。
+- **一眼看清每个服务器有哪些工具**：在详情里点「探测」，除了服务器是否在线，现在还会列出它的全部工具，每个工具带一句说明；工具多时先折叠，点一下看全量。
+- **列表分组显示，不用再切来切去**：技能、提示词、MCP 三个列表改为「项目 / 全局」两个分组上下排列，点分组名就能收起或展开，空的分组自动收起；新增/安装按钮就在分组旁边，点哪组就加到哪组，不用先切区再点。
+
+### 修复
+
+- **切换服务器后探测结果串台**：从一台服务器切到另一台时，工具列表短暂显示的还是上一台的结果，现在切换后立即刷新。
+
 ## [1.2.0] - 2026-12-17
 
 ### 新增

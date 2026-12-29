@@ -72,5 +72,12 @@ export const PROBE_STAGE_LABEL: Record<Exclude<ClientMcpTools, { ok: true }>["st
 export type ProbeView =
   | { phase: "idle" }
   | { phase: "loading" }
-  | { phase: "ok"; serverInfo?: { name: string; version: string }; toolNames: string[]; truncated: boolean; durationMs: number }
+  | {
+      phase: "ok";
+      serverInfo?: { name: string; version: string };
+      /** 工具投影（name + 一句话描述）；宿主兜底探测无描述时 description 缺省。 */
+      tools: { name: string; description?: string }[];
+      truncated: boolean;
+      durationMs: number;
+    }
   | { phase: "fail"; stage: Exclude<ClientMcpTools, { ok: true }>["stage"]; message: string; durationMs: number };

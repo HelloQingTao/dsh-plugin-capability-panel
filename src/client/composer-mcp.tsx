@@ -27,7 +27,7 @@
  */
 
 import { useEffect, useRef, useState } from "react";
-import type { CapabilityPanelApi, ClientMcpList, ClientMcpServer, OpResult } from "./api.js";
+import type { CapabilityPanelApi, ClientMcpList, ClientMcpServer, ClientNativeMcpRow, ClientNativeServers, OpResult } from "./api.js";
 import type { ComposerAnchor } from "./composer-common.js";
 import {
   useComposerPopStyle,
@@ -43,7 +43,10 @@ import { aggregateMounts, MOUNT_LABEL, PROBE_STAGE_LABEL, type MountInfo } from 
 // 模块级开合存储（按钮树与弹层树共享：开合状态 + list 数据槽）
 // ---------------------------------------------------------------------------
 
-const store = createComposerStore<ClientMcpList>();
+/** 数据槽类型：通用清单 + 可选的 DSH 原生连接器行（nativeList 不可用时缺省）。 */
+type ComposerMcpData = ClientMcpList & { native?: ClientNativeServers };
+
+const store = createComposerStore<ComposerMcpData>();
 
 /** 切换（或显式设置）弹层开合；打开时 bump token 触发弹层重拉。 */
 export function setComposerMcpOpen(open?: boolean): void {
@@ -60,9 +63,10 @@ export function setComposerMcpAnchor(rect: ComposerAnchor): void {
   store.setAnchor(rect);
 }
 
-/** 有"已启用且未被遮蔽、本项目未禁用"的 server 时按钮实心填充。 */
-function hasEnabledServer(list: ClientMcpList | undefined): boolean {
-  return (list?.servers ?? []).some((s) => s.enabled && !s.shadowed && s.disabledInProject !== true);
+/** 有"已启用且未被遮蔽、本项目未禁用"的 server（通用条目或 DSH 连接器行）时按钮实心填充。 */
+function hasEnabledServer(data: ComposerMcpData | undefined): boolean {
+  if ((data?.servers ?? []).some((s) => s.enabled && !s.shadowed && s.disabledInProject !== true)) return true;
+  return data?.native?.available === true && data.native.servers.some((row) => row.state !== "off");
 }
 
 // ---------------------------------------------------------------------------
@@ -111,10 +115,9 @@ export function ComposerMcpButton({ api }: { api: CapabilityPanelApi }) {
     if (state.open) return;
     if (store.isFresh(workspace)) return;
     let cancelled = false;
-    api.mcp
-      .list()
-      .then((fresh) => {
-        if (!cancelled) store.setData(workspace, fresh);
+    Promise.all([api.mcp.list(), api.mcp.nativeList().catch(() => null)])
+      .then(([fresh, native]) => {
+        if (!cancelled) store.setData(workspace, native === null ? fresh : { ...fresh, native });
       })
       .catch(() => undefined);
     return () => {
@@ -196,6 +199,8 @@ export function ComposerMcpOverlay({ api }: { api: CapabilityPanelApi }) {
   const workspace = useWorkspaceLabel(api);
   const [servers, setServers] = useState<ClientMcpServer[]>([]);
   const [mounts, setMounts] = useState<Record<string, MountInfo>>({});
+  // DSH 原生连接器行（设置 › 连接器同源；服务不可用时空清单）。
+  const [nativeRows, setNativeRows] = useState<ClientNativeMcpRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
   const [busyRow, setBusyRow] = useState<string | undefined>(undefined);
@@ -217,13 +222,14 @@ export function ComposerMcpOverlay({ api }: { api: CapabilityPanelApi }) {
     let cancelled = false;
     setLoading(true);
     setError(undefined);
-    Promise.all([api.mcp.list(), api.mcp.status().catch(() => [])])
-      .then(([list, statuses]) => {
+    Promise.all([api.mcp.list(), api.mcp.status().catch(() => []), api.mcp.nativeList().catch(() => null)])
+      .then(([list, statuses, native]) => {
         if (cancelled) return;
         // list 写回数据槽：按钮直接消费同一份列表，不再各自拉取。
-        store.setData(workspace, list);
+        store.setData(workspace, native === null ? list : { ...list, native });
         setServers(list.servers);
         setMounts(aggregateMounts(statuses));
+        setNativeRows(native?.available === true ? native.servers : []);
       })
       .catch((err) => {
         if (!cancelled) setError(String(err));
@@ -286,6 +292,38 @@ export function ComposerMcpOverlay({ api }: { api: CapabilityPanelApi }) {
   // 开关在此管理"本项目启用/禁用"（见 toggleServer / switchTitle）。
   const globalList = servers.filter((s) => s.scope === "global" && s.enabled);
 
+  /** 原生行启停：写走官方 connectors 服务（对所有项目生效），与面板同语义。 */
+  const onToggleNative = async (row: ClientNativeMcpRow) => {
+    const id = `native:${row.id}`;
+    setBusyRow(id);
+    setError(undefined);
+    const result = await api.mcp.nativeSetEnabled({ id: row.id, enabled: row.state === "off" });
+    if (!result.ok) setError(result.errors.join("; "));
+    setBusyRow(undefined);
+    refreshComposerMcp();
+  };
+
+  /** 原生行一次性探测：宿主 mcpManager 按 serverName 探测（凭据引用自动解析）。 */
+  const onProbeNative = async (row: ClientNativeMcpRow) => {
+    const id = `native:${row.id}`;
+    setProbingRow(id);
+    setProbeNote(undefined);
+    setProbeRow(id);
+    setError(undefined);
+    try {
+      const result = await api.mcp.nativeTools({ id: row.id });
+      setProbeNote(
+        result.ok
+          ? { ok: true, text: `${result.toolNames.length}${result.truncated ? "+" : ""} 个工具 · ${result.durationMs}ms` }
+          : { ok: false, text: `${PROBE_STAGE_LABEL[result.stage] ?? result.stage}：${result.message}` },
+      );
+    } catch (err) {
+      setProbeNote({ ok: false, text: String(err) });
+    } finally {
+      setProbingRow(undefined);
+    }
+  };
+
   const renderRow = (server: ClientMcpServer) => {
     const id = rowId(server);
     const mount = mounts[server.key];
@@ -308,6 +346,7 @@ export function ComposerMcpOverlay({ api }: { api: CapabilityPanelApi }) {
         {probeNote !== undefined && probeRow === id && (
           <span
             className={`skp-composer-probe-chip ${probeNote.ok ? "skp-composer-probe-chip-ok" : "skp-composer-probe-chip-fail"}`}
+            title={probeNote.text}
           >
             {probeNote.text}
           </span>
@@ -330,6 +369,66 @@ export function ComposerMcpOverlay({ api }: { api: CapabilityPanelApi }) {
     );
   };
 
+  const renderNativeRow = (row: ClientNativeMcpRow) => {
+    const id = `native:${row.id}`;
+    const busy = busyRow === id;
+    const checked = row.state !== "off";
+    const dotTitle =
+      row.state === "on" ? "运行中（对所有项目生效）" : row.state === "failed" ? (row.error ?? "连接失败") : "已断开";
+    return (
+      <div key={id} className="skp-composer-row">
+        <span
+          className={`skp-composer-dot ${row.state === "on" ? "skp-composer-dot-mounted" : row.state === "failed" ? "skp-composer-dot-failed" : ""}`}
+          title={dotTitle}
+        />
+        <span className="skp-composer-name">{row.name}</span>
+        {probeNote !== undefined && probeRow === id && (
+          <span
+            className={`skp-composer-probe-chip ${probeNote.ok ? "skp-composer-probe-chip-ok" : "skp-composer-probe-chip-fail"}`}
+            title={probeNote.text}
+          >
+            {probeNote.text}
+          </span>
+        )}
+        <button
+          type="button"
+          className="skp-composer-refresh"
+          title="探测工具列表（真连接后立即断开，不改任何配置）"
+          aria-label={`探测 ${row.name} 的工具列表`}
+          disabled={probingRow !== undefined}
+          onClick={() => void onProbeNative(row)}
+        >
+          {probingRow === id ? "…" : "↻"}
+        </button>
+        <label
+          className="skp-switch"
+          title={
+            row.state === "off"
+              ? "点击启用此连接器（对所有项目生效）"
+              : "点击断开此连接器（配置保留，随时可再启用；与 DSH 设置 › 连接器同源）"
+          }
+        >
+          <input type="checkbox" checked={checked} disabled={busy} onChange={() => void onToggleNative(row)} />
+          <span className="skp-switch-track" />
+        </label>
+      </div>
+    );
+  };
+
+  // 弹层不分组：通用（项目/全局）+ DSH 连接器混在一起，统一按名称排序。
+  const rows = [
+    ...[...project, ...globalList].map((server) => ({
+      id: rowId(server),
+      name: server.key,
+      render: () => renderRow(server),
+    })),
+    ...nativeRows.map((row) => ({
+      id: `native:${row.id}`,
+      name: row.name,
+      render: () => renderNativeRow(row),
+    })),
+  ].sort((a, b) => a.name.localeCompare(b.name));
+
   return (
     // 弹层右下角贴能力工具组右上角（上方间隔 4px）；无锚点时退化为锚点左上方位（CSS 类默认值）。
     <div
@@ -347,7 +446,7 @@ export function ComposerMcpOverlay({ api }: { api: CapabilityPanelApi }) {
 
       {loading && servers.length === 0 ? (
         <div className="skp-composer-empty">加载中…</div>
-      ) : servers.length === 0 ? (
+      ) : servers.length === 0 && nativeRows.length === 0 ? (
         <div className="skp-composer-empty">
           未发现 MCP 服务器配置。
           <br />
@@ -355,18 +454,7 @@ export function ComposerMcpOverlay({ api }: { api: CapabilityPanelApi }) {
         </div>
       ) : (
         <div className="skp-composer-body">
-          {project.length > 0 && (
-            <>
-              <div className="skp-composer-group">当前项目</div>
-              {project.map(renderRow)}
-            </>
-          )}
-          {globalList.length > 0 && (
-            <>
-              <div className="skp-composer-group">全局</div>
-              {globalList.map(renderRow)}
-            </>
-          )}
+          {rows.map((row) => row.render())}
         </div>
       )}
     </div>

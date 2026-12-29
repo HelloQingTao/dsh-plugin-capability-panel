@@ -47,7 +47,11 @@ export type ProbeView = {
         name: string;
         version: string;
     };
-    toolNames: string[];
+    /** 工具投影（name + 一句话描述）；宿主兜底探测无描述时 description 缺省。 */
+    tools: {
+        name: string;
+        description?: string;
+    }[];
     truncated: boolean;
     durationMs: number;
 } | {

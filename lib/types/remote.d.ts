@@ -67,6 +67,12 @@ export interface PanelRpcService {
         status(cwd?: string): unknown;
         tools(input: unknown): Promise<unknown>;
         reconnect(input: unknown): Promise<unknown>;
+        nativeList(): Promise<unknown>;
+        nativeSetEnabled(input: unknown): Promise<unknown>;
+        nativeSave(input: unknown): Promise<unknown>;
+        nativeRemove(input: unknown): Promise<unknown>;
+        nativeReconnect(input: unknown): Promise<unknown>;
+        nativeTools(input: unknown): Promise<unknown>;
     };
     quickMessages: {
         list(cwd?: string): Promise<unknown>;

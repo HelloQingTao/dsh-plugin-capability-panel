@@ -14,13 +14,14 @@
  * @module dsh-plugin-capability-panel/client/panel
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import type { CapabilityPanelApi, ClientSkillSummary, SkillFilePayload, SkillRef, SkillsApi } from "./api.js";
 import { McpView } from "./mcp-panel.js";
 import { QuickMessagesPanel } from "./quick-messages-panel.js";
 import { Modal } from "./modal.js";
 import { SkpSelect } from "./select.js";
-import { hasWorkspaceLabel, isProjectSource, useAsyncList, ZoneTabs, type PanelZone } from "./panel-common.js";
+import { hasWorkspaceLabel, isProjectSource, useAsyncList, type PanelZone } from "./panel-common.js";
 import { isGlobalSkillSource } from "../shared/skill-sources.js";
 import { locateSkillRoot, rerootEntries, stripCommonTopFolder } from "../shared/skill-locate.js";
 import { unzip } from "./unzip.js";
@@ -208,7 +209,10 @@ export function CapabilitiesFooterAction({ api, wide }: { api: CapabilityPanelAp
  */
 function SkillsView({ api, workspace }: { api: CapabilityPanelApi; workspace?: string }) {
   const skillsApi = api.skills;
-  const [zone, setZone] = useState<PanelZone>("project");
+  // 安装弹窗的目标作用域：跟随触发「+」所在的分组（项目 / 全局）。
+  const [installScope, setInstallScope] = useState<PanelZone>("project");
+  // 分组收起状态：组 id → 是否收起（空组默认收起；搜索时忽略，命中组强制展开）。
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string | undefined>(undefined);
   const [installOpen, setInstallOpen] = useState(false);
@@ -217,30 +221,92 @@ function SkillsView({ api, workspace }: { api: CapabilityPanelApi; workspace?: s
   const { data: allItems, loading, error, reload } = useAsyncList(() => skillsApi.list(), [skillsApi, workspace]);
   const items = allItems ?? [];
 
-  // 过滤：当前区（项目系 source → 项目区；其余 → 全局区）+ 搜索词（命中 name 或 description）。
-  const visible = useMemo(() => {
+  // 分组过滤：项目（项目系 source）/ 全局（其余 source）两组常驻，按搜索词命中 name/description。
+  const { projectRows, globalRows, searching } = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return items.filter((item) => {
-      const inZone = zone === "project" ? isProjectSource(item.source) : !isProjectSource(item.source);
-      const inQuery = q.length === 0 || item.name.toLowerCase().includes(q) || item.description.toLowerCase().includes(q);
-      return inZone && inQuery;
-    });
-  }, [items, zone, query]);
+    const hit = (item: ClientSkillSummary) =>
+      q.length === 0 || item.name.toLowerCase().includes(q) || item.description.toLowerCase().includes(q);
+    return {
+      projectRows: items.filter((item) => isProjectSource(item.source) && hit(item)),
+      globalRows: items.filter((item) => !isProjectSource(item.source) && hit(item)),
+      searching: q.length > 0,
+    };
+  }, [items, query]);
 
   const selectedItem = items.find((item) => skillRowKey(item) === selected);
   const noWorkspace = !hasWorkspaceLabel(workspace);
 
+  /** 技能行（项目 / 全局组共用；状态圆点仅项目条目渲染）。 */
+  const renderSkillRow = (item: ClientSkillSummary) => {
+    const state = invocationState(item);
+    return (
+      <li key={skillRowKey(item)}>
+        <button
+          className={selected === skillRowKey(item) ? "skp-row skp-row-active" : "skp-row"}
+          onClick={() => setSelected(skillRowKey(item))}
+        >
+          <span className="skp-row-name">
+            {/* 状态圆点（仅项目条目渲染——全局技能恒定可用、无启停状态）：
+                绿=双开、蓝=部分禁用（仅一个方向被关）、灰=全禁用。 */}
+            {isProjectSource(item.source) && (
+              <span
+                className={`skp-dot ${state === "full" ? "skp-dot-enabled" : state === "partial" ? "skp-dot-partial" : ""}`}
+                title={
+                  state === "none"
+                    ? item.shadowStub === true
+                      ? "屏蔽占位：同名全局技能在本项目不可用（删除本条目即可恢复）"
+                      : "已禁用（用户与模型都不可调用）"
+                    : state === "partial"
+                      ? item.modelInvocable
+                        ? "仅用户不可调用（模型仍会触发）"
+                        : "仅模型不可调用（用户可 /name 调用）"
+                      : item.readOnly
+                        ? "只读条目"
+                        : "已启用（模型与用户均可调用）"
+                }
+              />
+            )}
+            {item.name}
+          </span>
+          {/* 列表行不渲染任何属性标签（全局导入 / 只读 / 目录、单文件），
+              状态由圆点表达，布局与来源信息收进右侧详情。 */}
+          <span className="skp-row-desc">{item.description}</span>
+        </button>
+      </li>
+    );
+  };
+
+  const startInstall = (scope: PanelZone) => {
+    setSelected(undefined);
+    setInstallScope(scope);
+    setInstallOpen(true);
+  };
+  // 左列表分组：项目在前、全局其次；空组默认收起。
+  const groups: { id: string; label: string; count: number; body: ReactNode; onAdd?: () => void; addDisabled?: boolean; addTitle?: string; emptyText: string }[] = [
+    {
+      id: "project",
+      label: "项目",
+      count: projectRows.length,
+      body: <>{projectRows.map(renderSkillRow)}</>,
+      onAdd: noWorkspace ? undefined : () => startInstall("project"),
+      addDisabled: noWorkspace,
+      addTitle: noWorkspace ? "项目区需要可写的工作区才能安装" : "安装技能到项目",
+      emptyText: "本项目还没有技能。",
+    },
+    {
+      id: "global",
+      label: "全局",
+      count: globalRows.length,
+      body: <>{globalRows.map(renderSkillRow)}</>,
+      onAdd: () => startInstall("global"),
+      addTitle: "安装技能到全局",
+      emptyText: "还没有全局技能。",
+    },
+  ];
+
   return (
     <div className="skp-domain">
       <div className="skp-subheader">
-        {/* 区 Tab：项目 / 全局。切换时清空选中，避免上个区的选中项残留。 */}
-        <ZoneTabs
-          value={zone}
-          onChange={(z) => {
-            setZone(z);
-            setSelected(undefined);
-          }}
-        />
         <input
           className="skp-search"
           type="search"
@@ -248,15 +314,6 @@ function SkillsView({ api, workspace }: { api: CapabilityPanelApi; workspace?: s
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
-        <button
-          type="button"
-          className="skp-btn skp-btn-primary"
-          disabled={zone === "project" && noWorkspace}
-          title={zone === "project" && noWorkspace ? "项目区需要可写的工作区才能安装" : undefined}
-          onClick={() => setInstallOpen(true)}
-        >
-          + 安装{zone === "project" ? "到项目" : "到全局"}
-        </button>
       </div>
 
       {loading && <div className="skp-status">加载中…</div>}
@@ -264,51 +321,43 @@ function SkillsView({ api, workspace }: { api: CapabilityPanelApi; workspace?: s
       {!loading && !error && (
         <div className="skp-body">
           <ul className="skp-list">
-            {visible.map((item) => {
-              const state = invocationState(item);
+            {groups.map((group) => {
+              // 搜索时忽略收起状态（命中组强制展开）；空组默认收起。
+              const isCollapsed = !searching && (collapsed[group.id] ?? group.count === 0);
+              if (searching && group.count === 0) return null;
               return (
-                <li key={skillRowKey(item)}>
-                  <button
-                    className={selected === skillRowKey(item) ? "skp-row skp-row-active" : "skp-row"}
-                    onClick={() => setSelected(skillRowKey(item))}
-                  >
-                    <span className="skp-row-name">
-                      {/* 状态圆点（仅项目区渲染——全局技能恒定可用、无启停状态）：
-                          绿=双开、蓝=部分禁用（仅一个方向被关）、灰=全禁用。 */}
-                      {zone === "project" && (
-                        <span
-                          className={`skp-dot ${state === "full" ? "skp-dot-enabled" : state === "partial" ? "skp-dot-partial" : ""}`}
-                          title={
-                            state === "none"
-                              ? item.shadowStub === true
-                                ? "屏蔽占位：同名全局技能在本项目不可用（删除本条目即可恢复）"
-                                : "已禁用（用户与模型都不可调用）"
-                              : state === "partial"
-                                ? item.modelInvocable
-                                  ? "仅用户不可调用（模型仍会触发）"
-                                  : "仅模型不可调用（用户可 /name 调用）"
-                                : item.readOnly
-                                  ? "只读条目"
-                                  : "已启用（模型与用户均可调用）"
-                          }
-                        />
+                <Fragment key={group.id}>
+                  <li className="skp-group-head-li">
+                    <div className="skp-group-head">
+                      <button
+                        type="button"
+                        className="skp-group-toggle"
+                        aria-expanded={!isCollapsed}
+                        title={isCollapsed ? "展开该组" : "收起该组"}
+                        onClick={() => setCollapsed((prev) => ({ ...prev, [group.id]: !isCollapsed }))}
+                      >
+                        <span className={`skp-group-chevron ${isCollapsed ? "is-collapsed" : ""}`}>▾</span>
+                        <span className="skp-group-name">{group.label}</span>
+                        <span className="skp-group-count">{group.count}</span>
+                      </button>
+                      {group.onAdd && (
+                        <button
+                          type="button"
+                          className="skp-group-add"
+                          disabled={group.addDisabled}
+                          title={group.addTitle}
+                          onClick={group.onAdd}
+                        >
+                          +
+                        </button>
                       )}
-                      {item.name}
-                    </span>
-                    {/* 列表行不渲染任何属性标签（全局导入 / 只读 / 目录、单文件），
-                        状态由圆点表达，布局与来源信息收进右侧详情。 */}
-                    <span className="skp-row-desc">{item.description}</span>
-                  </button>
-                </li>
+                    </div>
+                  </li>
+                  {!isCollapsed &&
+                    (group.count > 0 ? group.body : <li className="skp-empty">{group.emptyText}</li>)}
+                </Fragment>
               );
             })}
-            {visible.length === 0 && (
-              <li className="skp-empty">
-                {zone === "project"
-                  ? "本项目还没有技能。可到「全局」区导入，或点「+ 安装到项目」。"
-                  : "还没有全局技能。点「+ 安装到全局」添加。"}
-              </li>
-            )}
           </ul>
           <div className="skp-detail">
             {selectedItem ? (
@@ -335,7 +384,7 @@ function SkillsView({ api, workspace }: { api: CapabilityPanelApi; workspace?: s
       {installOpen && (
         <InstallDialog
           api={skillsApi}
-          zone={zone}
+          zone={installScope}
           hasWorkspace={!noWorkspace}
           onClose={() => setInstallOpen(false)}
           onInstalled={() => {

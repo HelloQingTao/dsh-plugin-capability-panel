@@ -227,8 +227,71 @@ export interface McpUpsertInput {
 
 /** 一次性探测的结果（与宿主 McpToolsResult 同构；unavailable = 环境不支持探测）。 */
 export type ClientMcpTools =
-  | { ok: true; serverInfo?: { name: string; version: string }; toolNames: string[]; truncated: boolean; durationMs: number }
+  | {
+      ok: true;
+      serverInfo?: { name: string; version: string };
+      toolNames: string[];
+      /** 完整工具投影（自建探测可得；宿主兜底路径缺省）。 */
+      tools?: { name: string; description?: string }[];
+      truncated: boolean;
+      durationMs: number;
+    }
   | { ok: false; stage: "connect" | "list" | "unavailable"; message: string; durationMs: number };
+
+// --- DSH 原生连接器行（设置 › 连接器里的组合配置行，面板只读 + 受控编辑） ---
+
+/** 一行机密/明文键值（机密行 value 恒为空串，真值在凭据库里，引用见 ref）。 */
+export interface ClientNativeRowValue {
+  key: string;
+  value: string;
+  secret: boolean;
+  ref?: string;
+}
+
+/** 面板视角下的一条 DSH 原生 server 行（与宿主 NativeMcpServerView 同构）。 */
+export interface ClientNativeMcpRow {
+  id: string;
+  name: string;
+  state: "on" | "off" | "failed";
+  error?: string;
+  /** 来自捆绑包等上层配置：只能断开，不能删除。 */
+  inherited: boolean;
+  /** 为 false 表示行配置含表达式或形状非法，不能在这里编辑。 */
+  editable: boolean;
+  transport?: "stdio" | "http";
+  /** stdio 的命令行或 http 的端点 URL。 */
+  endpoint?: string;
+  /** stdio 的参数列表（编辑弹窗回填用）。 */
+  args?: string[];
+  cwd?: string;
+  auth: "none" | "token" | "oauth";
+  tokenRef?: string;
+  clientId?: string;
+  oauthScope?: string;
+  env: ClientNativeRowValue[];
+  headers: ClientNativeRowValue[];
+}
+
+/** 原生行清单快照：宿主连接器服务不可用时 available:false（面板降级隐藏）。 */
+export type ClientNativeServers =
+  | { available: true; servers: ClientNativeMcpRow[] }
+  | { available: false; reason?: string };
+
+/** 保存一条原生行的入参（name 不可改；机密行须原样回传 value=""+ref）。 */
+export interface ClientNativeSaveInput {
+  id: string;
+  transport: "stdio" | "http";
+  url: string;
+  command: string;
+  args: string[];
+  cwd: string;
+  env: ClientNativeRowValue[];
+  headers: ClientNativeRowValue[];
+  auth: "none" | "token" | "oauth";
+  tokenRef?: string;
+  clientId?: string;
+  oauthScope?: string;
+}
 
 /** MCP 域的面板 API。 */
 export interface McpApi {
@@ -257,6 +320,18 @@ export interface McpApi {
    * 整个作用域，期间正在进行的工具调用会被打断。await 到重挂完成。
    */
   reconnect(input: { scope: McpScope; key: string }): Promise<OpResult>;
+  /** DSH 原生连接器行清单（设置 › 连接器同源的行）。 */
+  nativeList(): Promise<ClientNativeServers>;
+  /** 断开/启用一条原生行（写走官方 connectors 服务，带冲突检测）。 */
+  nativeSetEnabled(input: { id: string; enabled: boolean }): Promise<OpResult>;
+  /** 保存一条原生行（name 不可改；官方拒绝不可编辑行时错误原样透出）。 */
+  nativeSave(input: ClientNativeSaveInput): Promise<OpResult>;
+  /** 删除一条原生行（继承行官方拒绝：应改为断开）。 */
+  nativeRemove(input: { id: string }): Promise<OpResult>;
+  /** 重连一条原生行：先断再启（已断开的行等价于启用）。 */
+  nativeReconnect(input: { id: string }): Promise<OpResult>;
+  /** 一次性探测一条原生行（宿主 mcpManager 按 serverName 探测，凭据引用自动解析）。 */
+  nativeTools(input: { id: string }): Promise<ClientMcpTools>;
 }
 
 // ---------------------------------------------------------------------------

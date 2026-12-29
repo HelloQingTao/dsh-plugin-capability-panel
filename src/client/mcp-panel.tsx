@@ -1,25 +1,32 @@
 /**
  * Capability Panel 的 MCP 域视图。
  *
- * 顶部在「项目 / 全局」两区之间切换（两区分离 + 导入制，与 Skills 域同一
- * 模型，见 panel.tsx 的 SkillsView）：每区列表只含该作用域配置文件里的真实
- * 条目（项目 `<项目根>/.mcp.json` / 全局 `~/.agents/mcp.json`，兼容旧位置
- * dsh home / `~/.claude`；同名键项目遮蔽全局），叠加每个 session 的实时
- * 挂载状态，按搜索词过滤。**全局区没有启停开关**——写操作只有
- * 「导入到本项目」（物理复制快照，此后在本项目内独立控制）/编辑/删除；
- * 启停只出现在项目区。写入直接落配置文件，宿主在每次写操作后重挂受影响
- * session 的连接。
+ * 左列表按 **项目 / 全局** 两组常驻分组（项目在前、全局其次）：组头可点击
+ * 收起/展开整组（空组默认收起），组内「+」按钮直接向该组新增；搜索时忽略
+ * 收起状态、有命中的组强制展开。**全局组把 DSH 原生连接器行与全局文件条目
+ * 按名称混排**（不区分来源，行上用「DSH」胶囊标记归属）。项目条目 =
+ * `<项目根>/.mcp.json`，全局条目 = `~/.agents/mcp.json`（兼容旧位置；同名键
+ * 项目遮蔽全局），叠加每个 session 的实时挂载状态。**全局组没有启停开关**
+ * ——写操作只有「导入到本项目」（物理复制快照，此后在本项目内独立控制）/
+ * 编辑/删除；启停只出现在项目组。写入直接落配置文件，宿主在每次写操作后
+ * 重挂受影响 session 的连接。
+ *
+ * DSH 原生连接器行（设置 › 连接器里的组合配置行）单独成组展示，详情头用
+ * 「DSH」胶囊标记归属；启停/重连/删除走宿主官方 connectors 服务（带冲突
+ * 检测），编辑弹窗只暴露官方可编辑的字段，机密行（已存凭据引用）原样往返
+ * 不丢失。
  *
  * @module dsh-plugin-capability-panel/client/mcp-panel
  */
 
-import { useMemo, useState } from "react";
-import type { CapabilityPanelApi, ClientMcpServer, ClientMcpTools, McpApi, OpResult } from "./api.js";
+import { Fragment, useMemo, useState } from "react";
+import type { ReactNode } from "react";
+import type { CapabilityPanelApi, ClientMcpServer, ClientMcpTools, ClientNativeMcpRow, ClientNativeRowValue, ClientNativeSaveInput, ClientNativeServers, McpApi, OpResult } from "./api.js";
 import { summarizeEntry, transportOf, validateEntry } from "../mcp/entry-util.js";
 import type { McpScope, McpServerEntry } from "../mcp/types.js";
 import { Modal } from "./modal.js";
 import { SkpSelect } from "./select.js";
-import { hasWorkspaceLabel, useAsyncList, ZoneTabs, type PanelZone } from "./panel-common.js";
+import { hasWorkspaceLabel, useAsyncList, type PanelZone } from "./panel-common.js";
 import { aggregateMounts, MOUNT_LABEL, PROBE_STAGE_LABEL, type MountInfo, type ProbeView } from "./mcp-common.js";
 
 /** 复合行 id：同一个 key 可能同时存在于 project 与 global 两个作用域。 */
@@ -37,6 +44,21 @@ function rowDotTitle(server: ClientMcpServer, mount: MountInfo | undefined): str
   return mount.error !== undefined ? `已启用 · ${MOUNT_LABEL[mount.state]}：${mount.error}` : `已启用 · ${MOUNT_LABEL[mount.state]}`;
 }
 
+/** 原生行圆点的 tooltip：运行中 / 已断开 / 连接失败（带原因）。 */
+function nativeDotTitle(row: ClientNativeMcpRow): string {
+  if (row.state === "off") return "已断开（未运行）";
+  if (row.state === "failed") return row.error !== undefined ? `连接失败：${row.error}` : "连接失败";
+  return "运行中";
+}
+
+/** 原生行的一句话摘要：端点优先，其次按认证方式兜底。 */
+function nativeSummary(row: ClientNativeMcpRow): string {
+  if (row.endpoint !== undefined && row.endpoint.length > 0) return row.endpoint;
+  if (row.auth === "oauth") return "OAuth 认证";
+  if (row.auth === "token") return "令牌认证";
+  return row.transport === "http" ? "HTTP 端点" : "本地命令";
+}
+
 /**
  * MCP 视图主组件：状态管理 + 拉取/重拉 + 列表 + 详情/表单。
  * 两区制：项目区条目可启停/编辑/删除；全局区条目只有「导入到本项目」/
@@ -46,11 +68,16 @@ function rowDotTitle(server: ClientMcpServer, mount: MountInfo | undefined): str
 export function McpView({ api, workspace }: { api: CapabilityPanelApi; workspace?: string }) {
   const mcpApi = api.mcp;
   const [opError, setOpError] = useState<string | undefined>(undefined);
-  const [zone, setZone] = useState<PanelZone>("project");
+  // 新增弹窗的目标作用域：跟随触发「+」所在的分组（项目 / 全局）。
+  const [addScope, setAddScope] = useState<PanelZone>("project");
+  // 分组收起状态：组 id → 是否收起（搜索时忽略，所有命中组强制展开）。
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string | undefined>(undefined);
   // 编辑态：undefined = 空闲；非空 = 正在弹窗里编辑这条 server（McpEditDialog）。
   const [editServer, setEditServer] = useState<ClientMcpServer | undefined>(undefined);
+  // 原生行的编辑态（NativeMcpEditDialog；与通用条目的编辑态互斥）。
+  const [editNative, setEditNative] = useState<ClientNativeMcpRow | undefined>(undefined);
   // 新增弹窗开关（表单 / JSON 两种模式见 McpAddDialog）。
   const [addOpen, setAddOpen] = useState(false);
   // 二次确认删除：记录"待确认的行 id"，再点一次才真正删除。
@@ -65,26 +92,36 @@ export function McpView({ api, workspace }: { api: CapabilityPanelApi; workspace
    */
   const { data, loading, error, reload } = useAsyncList(
     async () => {
-      const [list, statuses] = await Promise.all([mcpApi.list(), mcpApi.status().catch(() => [])]);
-      return { servers: list.servers, listErrors: list.errors, mounts: aggregateMounts(statuses) };
+      // 原生行清单失败（旧宿主没有该 endpoint 等）静默降级为不可用。
+      const [list, statuses, natives] = await Promise.all([
+        mcpApi.list(),
+        mcpApi.status().catch(() => []),
+        mcpApi.nativeList().catch(() => ({ available: false }) as ClientNativeServers),
+      ]);
+      return { servers: list.servers, listErrors: list.errors, mounts: aggregateMounts(statuses), natives };
     },
     [mcpApi, workspace],
   );
   const servers = data?.servers ?? [];
   const listErrors = data?.listErrors ?? [];
   const mounts = data?.mounts ?? {};
+  const natives: ClientNativeServers = data?.natives ?? { available: false };
+  const nativeServers = natives.available ? natives.servers : [];
 
-  // 过滤：当前区 + 搜索词（命中 key 或摘要）。
-  const visible = useMemo(() => {
+  // 分组过滤：项目 / 全局 / DSH 连接器三组常驻左列表，按搜索词命中 key/摘要/名称/端点。
+  const { projectRows, globalRows, nativeRows, searching } = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return servers.filter((server) => {
-      const inZone = server.scope === zone;
-      const inQuery = q.length === 0 || server.key.toLowerCase().includes(q) || server.summary.toLowerCase().includes(q);
-      return inZone && inQuery;
-    });
-  }, [servers, zone, query]);
+    const hit = (text: string) => q.length === 0 || text.toLowerCase().includes(q);
+    return {
+      projectRows: servers.filter((s) => s.scope === "project" && (hit(s.key) || hit(s.summary))),
+      globalRows: servers.filter((s) => s.scope === "global" && (hit(s.key) || hit(s.summary))),
+      nativeRows: nativeServers.filter((row) => hit(row.name) || hit(row.endpoint ?? "")),
+      searching: q.length > 0,
+    };
+  }, [servers, nativeServers, query]);
 
   const selectedServer = servers.find((s) => rowId(s) === selected);
+  const selectedNative = nativeServers.find((s) => `native:${s.id}` === selected);
   const noWorkspace = !hasWorkspaceLabel(workspace);
 
   /** 执行一次写操作：失败写 opError；成功清错误并重拉列表。返回是否成功。 */
@@ -140,19 +177,169 @@ export function McpView({ api, workspace }: { api: CapabilityPanelApi; workspace
     });
   };
 
-  return (
-    <div className="skp-domain">
-      <div className="skp-subheader">
-        {/* 区 Tab：项目 / 全局。切换时清空选中与确认态，避免上个区的残留。 */}
-        <ZoneTabs
-          value={zone}
-          onChange={(z) => {
-            setZone(z);
-            setSelected(undefined);
+  /** 原生行启停（官方 connectors 服务；失败信息走面板级 opError）。 */
+  const onNativeToggle = (row: ClientNativeMcpRow) => {
+    void runOp(mcpApi.nativeSetEnabled({ id: row.id, enabled: row.state === "off" }));
+  };
+
+  /** 原生行删除：两击确认；继承行面板根本不渲染删除按钮。 */
+  const onNativeDelete = (row: ClientNativeMcpRow) => {
+    const id = `native:${row.id}`;
+    if (confirmDelete !== id) {
+      setConfirmDelete(id);
+      return;
+    }
+    setConfirmDelete(undefined);
+    void runOp(mcpApi.nativeRemove({ id: row.id })).then((ok) => {
+      if (ok) setSelected(undefined);
+    });
+  };
+
+  /** 通用条目行（项目 / 全局组共用；状态圆点仅项目条目渲染）。 */
+  const renderServerRow = (server: ClientMcpServer) => {
+    const id = rowId(server);
+    const mount = mounts[server.key];
+    return (
+      <li key={id}>
+        <button
+          className={selected === id ? "skp-row skp-row-active" : "skp-row"}
+          onClick={() => {
+            setSelected(id);
+            setEditServer(undefined);
             setConfirmDelete(undefined);
             setConfirmImport(undefined);
           }}
-        />
+        >
+          <span className="skp-row-name">
+            {/* 状态圆点（仅项目条目渲染——全局条目恒定可用、无启停状态，
+                与 skills 全局区同一口径）：绿=启用、灰=禁用；挂载异常
+                （失败/冲突/未挂载）用 meta 标签 + tooltip 表达。 */}
+            {server.scope === "project" && (
+              <span
+                className={`skp-dot ${server.enabled ? "skp-dot-enabled" : ""}`}
+                title={rowDotTitle(server, mount)}
+              />
+            )}
+            {server.key}
+          </span>
+          <span className="skp-row-meta">
+            <span className="skp-tag skp-tag-flat">{server.transport}</span>
+            {!server.enabled && <span className="skp-tag skp-tag-readonly">已禁用</span>}
+            {/* 启用但挂载异常的实时信号：失败红（tooltip 里有详情）。
+                同名占用（宿主常驻/先挂实例）在 loader 已计为挂载成功，无警示。 */}
+            {server.enabled && mount?.state === "failed" && <span className="skp-tag skp-tag-error">挂载失败</span>}
+            {server.shadowed && <span className="skp-tag skp-tag-directory">被遮蔽</span>}
+          </span>
+          <span className="skp-row-desc">{server.summary}</span>
+        </button>
+      </li>
+    );
+  };
+
+  /** 原生连接器行（DSH 组；真实运行状态圆点）。 */
+  const renderNativeRow = (row: ClientNativeMcpRow) => {
+    const id = `native:${row.id}`;
+    return (
+      <li key={id}>
+        <button
+          className={selected === id ? "skp-row skp-row-active" : "skp-row"}
+          onClick={() => {
+            setSelected(id);
+            setEditServer(undefined);
+            setEditNative(undefined);
+            setConfirmDelete(undefined);
+            setConfirmImport(undefined);
+          }}
+        >
+          <span className="skp-row-name">
+            {/* 原生行有真实运行状态：绿=运行中、红=连接失败、灰=已断开。 */}
+            <span
+              className={`skp-dot ${row.state === "on" ? "skp-dot-enabled" : row.state === "failed" ? "skp-dot-error" : ""}`}
+              title={nativeDotTitle(row)}
+            />
+            {row.name}
+          </span>
+          <span className="skp-row-meta">
+            <span className="skp-tag skp-tag-dsh" title="来自 DSH 设置 › 连接器的服务器（对所有项目生效）">
+              DSH
+            </span>
+            {row.transport !== undefined && <span className="skp-tag skp-tag-flat">{row.transport}</span>}
+            {row.state === "off" && <span className="skp-tag skp-tag-readonly">已断开</span>}
+            {row.state === "failed" && (
+              <span className="skp-tag skp-tag-error" title={row.error}>
+                连接失败
+              </span>
+            )}
+            {row.inherited && (
+              <span className="skp-tag skp-tag-directory" title="来自捆绑包等上层配置：只能断开，不能删除">
+                内置
+              </span>
+            )}
+          </span>
+          <span className="skp-row-desc">{nativeSummary(row)}</span>
+        </button>
+      </li>
+    );
+  };
+
+  // 全局组 = 全局条目 + DSH 原生行按名称混排（不区分来源，行上用 DSH 胶囊标记归属）。
+  const globalItems = useMemo(() => {
+    const items: ({ kind: "server"; server: ClientMcpServer } | { kind: "native"; row: ClientNativeMcpRow })[] = [
+      ...globalRows.map((server) => ({ kind: "server" as const, server })),
+      ...nativeRows.map((row) => ({ kind: "native" as const, row })),
+    ];
+    return items.sort((a, b) => {
+      const an = (a.kind === "server" ? a.server.key : a.row.name).toLowerCase();
+      const bn = (b.kind === "server" ? b.server.key : b.row.name).toLowerCase();
+      return an.localeCompare(bn);
+    });
+  }, [globalRows, nativeRows]);
+  const startAdd = (scope: PanelZone) => {
+    setEditServer(undefined);
+    setSelected(undefined);
+    setAddScope(scope);
+    setAddOpen(true);
+  };
+  const groups: {
+    id: string;
+    label: string;
+    count: number;
+    body: ReactNode;
+    onAdd?: () => void;
+    addDisabled?: boolean;
+    addTitle?: string;
+    emptyText: string;
+  }[] = [
+    {
+      id: "project",
+      label: "项目",
+      count: projectRows.length,
+      body: <>{projectRows.map(renderServerRow)}</>,
+      onAdd: noWorkspace ? undefined : () => startAdd("project"),
+      addDisabled: noWorkspace,
+      addTitle: noWorkspace ? "项目区需要可写的工作区才能添加" : "添加 MCP 服务器到项目",
+      emptyText: "本项目还没有 MCP 服务器。",
+    },
+    {
+      id: "global",
+      label: "全局",
+      count: globalItems.length,
+      body: (
+        <>
+          {globalItems.map((item) =>
+            item.kind === "server" ? renderServerRow(item.server) : renderNativeRow(item.row),
+          )}
+        </>
+      ),
+      onAdd: () => startAdd("global"),
+      addTitle: "添加 MCP 服务器到全局",
+      emptyText: "还没有全局 MCP 服务器。",
+    },
+  ];
+
+  return (
+    <div className="skp-domain">
+      <div className="skp-subheader">
         <input
           className="skp-search"
           type="search"
@@ -160,19 +347,6 @@ export function McpView({ api, workspace }: { api: CapabilityPanelApi; workspace
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
-        <button
-          type="button"
-          className="skp-btn skp-btn-primary"
-          disabled={zone === "project" && noWorkspace}
-          title={zone === "project" && noWorkspace ? "项目区需要可写的工作区才能添加" : undefined}
-          onClick={() => {
-            setEditServer(undefined);
-            setSelected(undefined);
-            setAddOpen(true);
-          }}
-        >
-          + 添加{zone === "project" ? "到项目" : "到全局"}
-        </button>
       </div>
 
       {/* 非致命错误行：列表读取问题 / 写操作失败提示。 */}
@@ -184,57 +358,51 @@ export function McpView({ api, workspace }: { api: CapabilityPanelApi; workspace
       {!loading && (
         <div className="skp-body">
           <ul className="skp-list">
-            {visible.map((server) => {
-              const id = rowId(server);
-              const mount = mounts[server.key];
+            {groups.map((group) => {
+              // 搜索时忽略收起状态（命中组强制展开）；空组默认收起（count===0
+              // 且用户未手动切换过时折叠，展开后看到空态文案）。
+              const isCollapsed = !searching && (collapsed[group.id] ?? group.count === 0);
+              if (searching && group.count === 0) return null;
               return (
-                <li key={id}>
-                  <button
-                    className={selected === id ? "skp-row skp-row-active" : "skp-row"}
-                    onClick={() => {
-                      setSelected(id);
-                      setEditServer(undefined);
-                      setConfirmDelete(undefined);
-                      setConfirmImport(undefined);
-                    }}
-                  >
-                    <span className="skp-row-name">
-                      {/* 状态圆点（仅项目区渲染——全局条目恒定可用、无启停状态，
-                          与 skills 全局区同一口径）：绿=启用、灰=禁用；挂载异常
-                          （失败/冲突/未挂载）用 meta 标签 + tooltip 表达。 */}
-                      {zone === "project" && (
-                        <span
-                          className={`skp-dot ${server.enabled ? "skp-dot-enabled" : ""}`}
-                          title={rowDotTitle(server, mount)}
-                        />
+                <Fragment key={group.id}>
+                  <li className="skp-group-head-li">
+                    <div className="skp-group-head">
+                      <button
+                        type="button"
+                        className="skp-group-toggle"
+                        aria-expanded={!isCollapsed}
+                        title={isCollapsed ? "展开该组" : "收起该组"}
+                        onClick={() => setCollapsed((prev) => ({ ...prev, [group.id]: !isCollapsed }))}
+                      >
+                        <span className={`skp-group-chevron ${isCollapsed ? "is-collapsed" : ""}`}>▾</span>
+                        <span className="skp-group-name">{group.label}</span>
+                        <span className="skp-group-count">{group.count}</span>
+                      </button>
+                      {group.onAdd && (
+                        <button
+                          type="button"
+                          className="skp-group-add"
+                          disabled={group.addDisabled}
+                          title={group.addTitle}
+                          onClick={group.onAdd}
+                        >
+                          +
+                        </button>
                       )}
-                      {server.key}
-                    </span>
-                    <span className="skp-row-meta">
-                      <span className="skp-tag skp-tag-flat">{server.transport}</span>
-                      {!server.enabled && <span className="skp-tag skp-tag-readonly">已禁用</span>}
-                      {/* 启用但挂载异常的实时信号：失败红（tooltip 里有详情）。
-                          同名占用（宿主常驻/先挂实例）在 loader 已计为挂载成功，无警示。 */}
-                      {server.enabled && mount?.state === "failed" && <span className="skp-tag skp-tag-error">挂载失败</span>}
-                      {server.shadowed && <span className="skp-tag skp-tag-directory">被遮蔽</span>}
-                    </span>
-                    <span className="skp-row-desc">{server.summary}</span>
-                  </button>
-                </li>
+                    </div>
+                  </li>
+                  {!isCollapsed &&
+                    (group.count > 0 ? group.body : <li className="skp-empty">{group.emptyText}</li>)}
+                </Fragment>
               );
             })}
-            {visible.length === 0 && (
-              <li className="skp-empty">
-                {zone === "project"
-                  ? "本项目还没有 MCP 服务器。可到「全局」区导入，或点「+ 添加到项目」。"
-                  : "还没有全局 MCP 服务器。点「+ 添加到全局」添加。"}
-              </li>
-            )}
           </ul>
 
           <div className="skp-detail">
             {selectedServer ? (
+              /* key = 行身份：切换选中行时重挂载详情卡，工具列表探测状态不残留。 */
               <McpDetail
+                key={rowId(selectedServer)}
                 server={selectedServer}
                 mount={mounts[selectedServer.key]}
                 hasWorkspace={!noWorkspace}
@@ -247,6 +415,17 @@ export function McpView({ api, workspace }: { api: CapabilityPanelApi; workspace
                 onReconnect={async () => runOp(mcpApi.reconnect({ scope: selectedServer.scope, key: selectedServer.key }))}
                 onProbe={() => mcpApi.tools({ scope: selectedServer.scope, key: selectedServer.key })}
               />
+            ) : selectedNative ? (
+              <NativeMcpDetail
+                key={selectedNative.id}
+                row={selectedNative}
+                confirmingDelete={confirmDelete === `native:${selectedNative.id}`}
+                onToggle={() => onNativeToggle(selectedNative)}
+                onEdit={() => setEditNative(selectedNative)}
+                onDelete={() => onNativeDelete(selectedNative)}
+                onReconnect={async () => runOp(mcpApi.nativeReconnect({ id: selectedNative.id }))}
+                onProbe={() => mcpApi.nativeTools({ id: selectedNative.id })}
+              />
             ) : (
               <div className="skp-detail-empty">选择一个服务器查看详情，或新增一个。</div>
             )}
@@ -254,13 +433,13 @@ export function McpView({ api, workspace }: { api: CapabilityPanelApi; workspace
         </div>
       )}
 
-      {/* 新增弹窗：表单 / JSON 两种模式（与技能安装弹窗同构；默认作用域跟随当前区）。 */}
+      {/* 新增弹窗：表单 / JSON 两种模式（与技能安装弹窗同构；默认作用域跟随触发「+」的分组）。 */}
       {addOpen && (
         <McpAddDialog
           api={mcpApi}
           servers={servers}
           workspace={workspace}
-          defaultScope={zone}
+          defaultScope={addScope}
           onClose={() => setAddOpen(false)}
           onMutated={() => reload()}
         />
@@ -272,6 +451,15 @@ export function McpView({ api, workspace }: { api: CapabilityPanelApi; workspace
           server={editServer}
           workspace={workspace}
           onClose={() => setEditServer(undefined)}
+          onSaved={() => reload()}
+        />
+      )}
+      {/* 原生行编辑弹窗：只暴露官方可编辑的字段（不可编辑行在详情里禁用入口）。 */}
+      {editNative !== undefined && (
+        <NativeMcpEditDialog
+          api={mcpApi}
+          row={editNative}
+          onClose={() => setEditNative(undefined)}
           onSaved={() => reload()}
         />
       )}
@@ -345,7 +533,7 @@ function McpDetail({
         ? {
             phase: "ok",
             ...(result.serverInfo !== undefined ? { serverInfo: result.serverInfo } : {}),
-            toolNames: result.toolNames,
+            tools: result.tools ?? result.toolNames.map((name) => ({ name })),
             truncated: result.truncated,
             durationMs: result.durationMs,
           }
@@ -371,6 +559,9 @@ function McpDetail({
           全局条目在 tooltip 里说明。 */}
       <div className="skp-detail-head">
         <h3>{server.key}</h3>
+        <span className="skp-tag skp-tag-generic" title="通用配置文件条目（.mcp.json / ~/.agents/mcp.json）">
+          通用
+        </span>
         <span
           className={isGlobal || imported ? "skp-tag skp-tag-global" : "skp-tag skp-tag-project"}
           title={
@@ -514,7 +705,7 @@ function McpDetail({
 // 工具列表（一次性探测）
 // ---------------------------------------------------------------------------
 
-/** 展开条默认显示的工具名数量；超出折叠为「还有 N 个」。 */
+/** 展开条默认显示的工具行数量；超出折叠为「还有 N 个…」展开看全量。 */
 const TOOLS_PREVIEW = 8;
 
 /**
@@ -538,7 +729,7 @@ function McpToolsSection({
   const loading = probe.phase === "loading";
   const summary =
     probe.phase === "ok"
-      ? `工具列表 · ${probe.toolNames.length}${probe.truncated ? "+" : ""} 个`
+      ? `工具列表 · ${probe.tools.length}${probe.truncated ? "+" : ""} 个`
       : probe.phase === "fail"
         ? `工具列表 · 探测失败`
         : "工具列表";
@@ -560,18 +751,19 @@ function McpToolsSection({
           {probe.phase === "ok" && (
             <>
               <div className="skp-tools">
-                {(showAll ? probe.toolNames : probe.toolNames.slice(0, TOOLS_PREVIEW)).map((name) => (
-                  <span key={name} className="skp-tools-item">
-                    {name}
-                  </span>
+                {(showAll ? probe.tools : probe.tools.slice(0, TOOLS_PREVIEW)).map((tool) => (
+                  <div key={tool.name} className="skp-tool-row" title={tool.description ?? tool.name}>
+                    <span className="skp-tools-item">{tool.name}</span>
+                    <span className="skp-tool-desc">{tool.description ?? ""}</span>
+                  </div>
                 ))}
-                {!showAll && probe.toolNames.length > TOOLS_PREVIEW && (
+                {!showAll && probe.tools.length > TOOLS_PREVIEW && (
                   <button type="button" className="skp-tools-item is-more" onClick={() => setShowAll(true)}>
-                    还有 {probe.toolNames.length - TOOLS_PREVIEW} 个…
+                    还有 {probe.tools.length - TOOLS_PREVIEW} 个…
                   </button>
                 )}
               </div>
-              {probe.truncated && <div className="skp-tools-more">工具数超出单次返回上限，仅显示前 {probe.toolNames.length} 个。</div>}
+              {probe.truncated && <div className="skp-tools-more">工具数超出单次返回上限，仅显示前 {probe.tools.length} 个。</div>}
             </>
           )}
           {probe.phase === "fail" && (
@@ -884,6 +1076,308 @@ function McpEditDialog({
   );
 }
 
+// ---------------------------------------------------------------------------
+// DSH 原生连接器行（详情 / 编辑）
+// ---------------------------------------------------------------------------
+
+/** 原生行的认证方式一句话（详情卡「认证」字段与编辑弹窗说明共用）。 */
+function nativeAuthLabel(row: ClientNativeMcpRow): string {
+  if (row.auth === "token") return `令牌认证（已存凭据 ${row.tokenRef ?? "?"}）`;
+  if (row.auth === "oauth") {
+    const parts = [row.clientId !== undefined ? `客户端 ${row.clientId}` : "", row.oauthScope !== undefined ? `scope：${row.oauthScope}` : ""].filter((part) => part.length > 0);
+    return `OAuth${parts.length > 0 ? `（${parts.join(" · ")}）` : ""}`;
+  }
+  return "无";
+}
+
+/**
+ * 原生行详情卡：归属「DSH」胶囊 + 官方语义的操作集（启停 / 编辑 / 删除
+ * / 重连）。继承行不渲染删除按钮（只能断开）；不可编辑行的编辑入口禁用
+ * 并说明原因。工具列表为一次性探测（宿主 mcpManager 按 serverName）。
+ */
+function NativeMcpDetail({
+  row,
+  confirmingDelete,
+  onToggle,
+  onEdit,
+  onDelete,
+  onReconnect,
+  onProbe,
+}: {
+  row: ClientNativeMcpRow;
+  confirmingDelete: boolean;
+  onToggle(): void;
+  onEdit(): void;
+  onDelete(): void;
+  onReconnect(): Promise<boolean>;
+  /** 一次性探测（宿主 mcpManager 按 serverName 探测，凭据引用自动解析）。 */
+  onProbe(): Promise<ClientMcpTools>;
+}) {
+  const [reconnecting, setReconnecting] = useState(false);
+  // 工具列表展开态 + 探测状态机：与通用行同一套（McpToolsSection 复用）。
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [probe, setProbe] = useState<ProbeView>({ phase: "idle" });
+
+  /** 展开工具列表：首次展开触发一次性探测。 */
+  const toggleTools = () => {
+    const next = !toolsOpen;
+    setToolsOpen(next);
+    if (next) void runProbe();
+  };
+
+  /** 一次性探测（也可由「重试」触发）：宿主按 serverName 探测，单次连接。 */
+  const runProbe = async () => {
+    setProbe({ phase: "loading" });
+    const result = await onProbe();
+    setProbe(
+      result.ok
+        ? {
+            phase: "ok",
+            ...(result.serverInfo !== undefined ? { serverInfo: result.serverInfo } : {}),
+            tools: result.tools ?? result.toolNames.map((name) => ({ name })),
+            truncated: result.truncated,
+            durationMs: result.durationMs,
+          }
+        : { phase: "fail", stage: result.stage, message: result.message, durationMs: result.durationMs },
+    );
+  };
+
+  const runReconnect = async () => {
+    setReconnecting(true);
+    try {
+      await onReconnect();
+    } finally {
+      setReconnecting(false);
+    }
+  };
+  return (
+    <div className="skp-detail-card">
+      <div className="skp-detail-head">
+        <h3>{row.name}</h3>
+        <span className="skp-tag skp-tag-dsh" title="来自 DSH 设置 › 连接器（对所有项目生效）；这里的启停/编辑/删除与该处同源">
+          DSH
+        </span>
+      </div>
+      <div className="skp-detail-actions">
+        <button
+          type="button"
+          className={`skp-btn ${row.state === "off" ? "skp-state-off" : "skp-state-on"}`}
+          title={row.state === "off" ? "点击启动此服务器" : "点击断开此服务器（配置保留，随时可再启用）"}
+          onClick={onToggle}
+        >
+          {row.state === "off" ? "已断开" : "已启用"}
+        </button>
+        {row.editable ? (
+          <button type="button" className="skp-btn" onClick={onEdit}>
+            编辑
+          </button>
+        ) : (
+          <button type="button" className="skp-btn" disabled title="该行配置含表达式或形状非法，不能在这里编辑；请到 DSH 设置 › 连接器修改">
+            编辑
+          </button>
+        )}
+        {!row.inherited && (
+          <button
+            type="button"
+            className={confirmingDelete ? "skp-btn skp-btn-danger" : "skp-btn skp-btn-danger-ghost"}
+            title="从 DSH 设置 › 连接器删除此服务器（对所有项目生效）"
+            onClick={onDelete}
+          >
+            {confirmingDelete ? "确认删除？" : "删除"}
+          </button>
+        )}
+        <button
+          type="button"
+          className="skp-btn"
+          disabled={reconnecting}
+          title="先断开再重新启动此服务器（进行中的工具调用会被打断）"
+          onClick={() => void runReconnect()}
+        >
+          {reconnecting ? "重连中…" : "强制重连"}
+        </button>
+      </div>
+      <McpToolsSection open={toolsOpen} probe={probe} onToggle={toggleTools} onRetry={() => void runProbe()} />
+      <dl className="skp-detail-fields">
+        {row.transport !== undefined && (
+          <>
+            <dt>传输方式</dt>
+            <dd>{row.transport === "stdio" ? "stdio（本地命令）" : "http（流式 HTTP 端点）"}</dd>
+          </>
+        )}
+        {row.endpoint !== undefined && (
+          <>
+            <dt>{row.transport === "http" ? "URL" : "命令"}</dt>
+            <dd className="skp-path">{row.endpoint}</dd>
+          </>
+        )}
+        {(row.args ?? []).length > 0 && (
+          <>
+            <dt>参数</dt>
+            <dd className="skp-path">{(row.args ?? []).join(" ")}</dd>
+          </>
+        )}
+        {row.cwd !== undefined && (
+          <>
+            <dt>工作目录</dt>
+            <dd className="skp-path">{row.cwd}</dd>
+          </>
+        )}
+        <dt>认证</dt>
+        <dd>{nativeAuthLabel(row)}</dd>
+        {row.env.length > 0 && (
+          <>
+            <dt>环境变量</dt>
+            <dd className="skp-path">{nativeRowsToLines(row.env).split("\n").join(" · ")}</dd>
+          </>
+        )}
+        {row.headers.length > 0 && (
+          <>
+            <dt>请求头</dt>
+            <dd className="skp-path">{nativeRowsToLines(row.headers).split("\n").join(" · ")}</dd>
+          </>
+        )}
+        <dt>状态</dt>
+        <dd>{row.state === "on" ? "运行中" : row.state === "off" ? "已断开" : "连接失败"}</dd>
+        {row.error !== undefined && (
+          <>
+            <dt>错误</dt>
+            <dd className="skp-path">{row.error}</dd>
+          </>
+        )}
+      </dl>
+    </div>
+  );
+}
+
+/**
+ * 原生行编辑弹窗：只暴露官方可编辑的字段（传输 / 命令与参数 / URL /
+ * 工作目录 / 环境变量 / 请求头）。认证方式保持不变（令牌 / OAuth 的凭据
+ * 在 DSH 凭据库里管理，这里只读展示）；机密行（已存凭据引用）以 `KEY=`
+ * 空值展示，未改动的行原样保留引用。
+ */
+function NativeMcpEditDialog({
+  api,
+  row,
+  onClose,
+  onSaved,
+}: {
+  api: McpApi;
+  row: ClientNativeMcpRow;
+  onClose(): void;
+  /** 保存成功后刷新列表（不关闭弹窗）。 */
+  onSaved(): void;
+}) {
+  const initialTransport = row.transport ?? "http";
+  const [transport, setTransport] = useState<"stdio" | "http">(initialTransport);
+  const [command, setCommand] = useState(initialTransport === "stdio" ? (row.endpoint ?? "") : "");
+  const [args, setArgs] = useState((row.args ?? []).join("\n"));
+  const [cwd, setCwd] = useState(row.cwd ?? "");
+  const [url, setUrl] = useState(initialTransport === "http" ? (row.endpoint ?? "") : "");
+  const [env, setEnv] = useState(nativeRowsToLines(row.env));
+  const [headers, setHeaders] = useState(nativeRowsToLines(row.headers));
+  const [errors, setErrors] = useState<string[]>([]);
+  const [saving, setSaving] = useState(false);
+
+  const hasSecretRows = row.env.some((v) => v.secret) || row.headers.some((v) => v.secret);
+
+  const submit = async () => {
+    const problems: string[] = [];
+    if (transport === "stdio" && command.trim().length === 0) problems.push('stdio 服务器需要填写「命令」');
+    if (transport === "http" && url.trim().length === 0) problems.push('http 服务器需要填写「URL」');
+    const envRows = nativeLinesToRows(env, row.env, "环境变量", problems);
+    const headerRows = nativeLinesToRows(headers, row.headers, "请求头", problems);
+    if (problems.length > 0) {
+      setErrors(problems);
+      return;
+    }
+    const input: ClientNativeSaveInput = {
+      id: row.id,
+      transport,
+      url: transport === "http" ? url.trim() : "",
+      command: transport === "stdio" ? command.trim() : "",
+      args: transport === "stdio" ? linesToArray(args) : [],
+      cwd: transport === "stdio" ? cwd.trim() : "",
+      env: envRows,
+      headers: headerRows,
+      auth: row.auth,
+      ...(row.auth === "token" && row.tokenRef !== undefined ? { tokenRef: row.tokenRef } : {}),
+      ...(row.auth === "oauth" ? { clientId: row.clientId ?? "", oauthScope: row.oauthScope ?? "" } : {}),
+    };
+    setSaving(true);
+    try {
+      const result = await api.nativeSave(input);
+      if (!result.ok) throw new Error(result.errors.join("; "));
+      onSaved();
+      onClose();
+    } catch (error) {
+      setErrors([error instanceof Error ? error.message : String(error)]);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal title={`编辑 ${row.name}`} onClose={onClose}>
+      <div className="skp-form">
+        {errors.length > 0 && <div className="skp-error">{errors.join("\n")}</div>}
+        <label className="skp-field">
+          <span className="skp-field-label">传输方式</span>
+          <SkpSelect
+            value={transport}
+            ariaLabel="传输方式"
+            options={[
+              { value: "stdio", label: "stdio（启动本地命令）" },
+              { value: "http", label: "http（流式 HTTP 端点）" },
+            ]}
+            onChange={(value) => setTransport(value === "http" ? "http" : "stdio")}
+          />
+        </label>
+        {transport === "stdio" ? (
+          <>
+            <label className="skp-field">
+              <span className="skp-field-label">命令</span>
+              <input className="skp-input" value={command} placeholder="npx" onChange={(e) => setCommand(e.target.value)} />
+            </label>
+            <label className="skp-field">
+              <span className="skp-field-label">参数（每行一个）</span>
+              <textarea className="skp-input skp-textarea" value={args} placeholder={"-y\n@modelcontextprotocol/server-github"} onChange={(e) => setArgs(e.target.value)} />
+            </label>
+            <label className="skp-field">
+              <span className="skp-field-label">工作目录（可选）</span>
+              <input className="skp-input" value={cwd} onChange={(e) => setCwd(e.target.value)} />
+            </label>
+            <label className="skp-field">
+              <span className="skp-field-label">环境变量（每行 KEY=VALUE）</span>
+              <textarea className="skp-input skp-textarea" value={env} onChange={(e) => setEnv(e.target.value)} />
+            </label>
+          </>
+        ) : (
+          <>
+            <label className="skp-field">
+              <span className="skp-field-label">URL</span>
+              <input className="skp-input" value={url} placeholder="http://localhost:3000/mcp" onChange={(e) => setUrl(e.target.value)} />
+            </label>
+            <label className="skp-field">
+              <span className="skp-field-label">请求头（每行 KEY=VALUE）</span>
+              <textarea className="skp-input skp-textarea" value={headers} onChange={(e) => setHeaders(e.target.value)} />
+            </label>
+          </>
+        )}
+        {row.auth !== "none" && <span className="skp-note">认证方式：{nativeAuthLabel(row)}（保持不变；凭据在 DSH 凭据库里管理）</span>}
+        {hasSecretRows && <span className="skp-note">值为空的行是已存凭据引用：保持 `KEY=` 留空即可原样保留，填入新值会替换为明文。</span>}
+        <div className="skp-modal-actions">
+          <button type="button" className="skp-btn skp-btn-primary" disabled={saving} onClick={() => void submit()}>
+            {saving ? "保存中…" : "保存"}
+          </button>
+          <button type="button" className="skp-btn" onClick={onClose}>
+            取消
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 /** parseMcpJson 解析出的单个条目（键 + 原始条目）。 */
 type ParsedMcpEntry = { key: string; entry: McpServerEntry };
 
@@ -1116,4 +1610,37 @@ function linesToArray(text: string): string[] {
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
+}
+
+/** 原生键值行 → 每行 `KEY=VALUE` 文本；机密行只显示 `KEY=`（值不回显）。 */
+function nativeRowsToLines(rows: ClientNativeRowValue[]): string {
+  return rows
+    .map((row) => (row.secret ? `${row.key}=` : `${row.key}=${row.value}`))
+    .join("\n");
+}
+
+/**
+ * 文本 → 原生键值行：与原清单按键配对——原机密行且值留空时保留凭据引用
+ * （value=""+ref 原样回传，官方保存语义据此不重写凭据），其余按明文行。
+ */
+function nativeLinesToRows(text: string, originals: ClientNativeRowValue[], field: string, problems: string[]): ClientNativeRowValue[] {
+  const out: ClientNativeRowValue[] = [];
+  for (const rawLine of text.split("\n")) {
+    const line = rawLine.trim();
+    if (line.length === 0) continue;
+    const eq = line.indexOf("=");
+    if (eq <= 0) {
+      problems.push(`${field}：行「${line}」不是 KEY=VALUE 格式`);
+      continue;
+    }
+    const key = line.slice(0, eq).trim();
+    const value = line.slice(eq + 1);
+    const origin = originals.find((row) => row.key === key);
+    if (origin?.secret === true && value.length === 0) {
+      out.push({ key, value: "", secret: true, ...(origin.ref !== undefined ? { ref: origin.ref } : {}) });
+    } else {
+      out.push({ key, value, secret: false });
+    }
+  }
+  return out;
 }

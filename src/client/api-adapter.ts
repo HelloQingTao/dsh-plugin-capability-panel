@@ -15,6 +15,9 @@ import type {
   ClientMcpList,
   ClientMcpStatus,
   ClientMcpTools,
+  ClientNativeMcpRow,
+  ClientNativeSaveInput,
+  ClientNativeServers,
   ClientOverrides,
   ClientQuickMessagesList,
   ClientSkillDetail,
@@ -259,6 +262,39 @@ export function createPanelApi(deps: AdapterDeps): CapabilityPanelApi {
       async reconnect(input) {
         const cwd = deps.currentWorkspaceCwd();
         return unwrap(await rpc("mcp.reconnect", { ...input, cwd })) as { ok: true } | { ok: false; errors: string[] };
+      },
+
+      // --- DSH 原生连接器行：清单投影 + 写操作透传（官方服务的错误原样上浮） ---
+
+      async nativeList(): Promise<ClientNativeServers> {
+        const result = await rpc("mcp.nativeList", {});
+        if (!result.ok) return { available: false, reason: result.errors.join("; ") };
+        const value = result.value as { available?: unknown; reason?: unknown; servers?: unknown };
+        if (value?.available !== true) return { available: false, ...(typeof value?.reason === "string" ? { reason: value.reason } : {}) };
+        const servers = Array.isArray(value.servers)
+          ? value.servers.filter((row): row is ClientNativeMcpRow => row !== null && typeof row === "object")
+          : [];
+        return { available: true, servers };
+      },
+
+      async nativeSetEnabled(input) {
+        return unwrap(await rpc("mcp.nativeSetEnabled", input)) as { ok: true } | { ok: false; errors: string[] };
+      },
+
+      async nativeSave(input: ClientNativeSaveInput) {
+        return unwrap(await rpc("mcp.nativeSave", input)) as { ok: true } | { ok: false; errors: string[] };
+      },
+
+      async nativeRemove(input) {
+        return unwrap(await rpc("mcp.nativeRemove", input)) as { ok: true } | { ok: false; errors: string[] };
+      },
+
+      async nativeReconnect(input) {
+        return unwrap(await rpc("mcp.nativeReconnect", input)) as { ok: true } | { ok: false; errors: string[] };
+      },
+
+      async nativeTools(input: { id: string }): Promise<ClientMcpTools> {
+        return unwrap(await rpc("mcp.nativeTools", input)) as unknown as ClientMcpTools;
       },
     },
 
